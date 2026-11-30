@@ -4823,6 +4823,11 @@ function dvOpenShare(){
   const annDoc=document.getElementById('dv-annexe-doc');if(annDoc)annDoc.style.display='none';
   const annCfg=document.getElementById('dv-annexe-cfg');if(annCfg)annCfg.style.display='none';
   dvRenderPreview();
+  // Annexe activée par défaut
+  _dvAnnexeOn=true;
+  if(ba){ba.style.background='var(--green)';ba.style.color='#fff';ba.style.borderColor='var(--green)';ba.textContent='📎 Annexe ✓';}
+  dvRenderAnnexe();
+  if(annDoc)annDoc.style.display='block';
   document.getElementById('share-overlay').style.display='flex';
   if(!navigator.share)document.getElementById('share-native-btn').style.display='none';
 }
