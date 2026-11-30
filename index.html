@@ -4722,6 +4722,20 @@ function dvRenderEditor(){
       </div>`:`<div style="font-size:13px;color:var(--text3);padding:8px 0">Activez pour configurer un forfait horaire.</div>`}
     </div>
     <div class="dv-editor">
+      <div class="dv-section-title" style="display:flex;justify-content:space-between;align-items:center">
+        <span>Groupe électrogène</span>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:400;text-transform:none;letter-spacing:0;cursor:pointer">
+          <input type="checkbox" ${(d.groupe&&d.groupe.actif)?'checked':''} onchange="dvGroupeSet('actif',this.checked)" style="accent-color:var(--green)"> Je propose un groupe
+        </label>
+      </div>
+      ${(d.groupe&&d.groupe.actif)?`<div class="forfait-box">
+        <div class="forfait-grid">
+          <div class="forfait-field"><label>Prix du groupe (€)</label><input type="number" min="0" step="1" value="${d.groupe.prix||''}" placeholder="0" onchange="dvGroupeSet('prix',parseFloat(this.value)||0)"></div>
+        </div>
+        <div style="font-size:12px;color:var(--green-dark);margin-top:6px">Groupe 10 kVA minimum fourni par DABRIKSON : ajouté comme ligne du devis et clause « groupe fourni par DABRIKSON » activée dans l'annexe.</div>
+      </div>`:`<div style="font-size:13px;color:var(--text3);padding:8px 0">Non proposé : l'annexe utilise le secteur de la salle ou le groupe de l'organisateur (réglable dans ⚙ Clauses).</div>`}
+    </div>
+    <div class="dv-editor">
       <div class="dv-section-title">Lignes</div>
       <table class="dv-lignes">
         <thead><tr>
@@ -4753,6 +4767,18 @@ function dvUpdateForfait(){const f=dvCurrent.forfait,d=document.getElementById('
 function dvAddForfaitLine(){const f=dvCurrent.forfait,eq=[];if(f.techniciens>0)eq.push(`${f.techniciens} Technicien${f.techniciens>1?'s':''}`);if(f.ingenieurs>0)eq.push(`${f.ingenieurs} Ingénieur${f.ingenieurs>1?'s':''} du son`);const desc=`Prestation Sonorisation — installation du matériel et mise en œuvre techniques, Forfait ${f.heures}h à ${f.prixH} euros/Heure — ${eq.join(', ')}`;if(!dvCurrent.lignes)dvCurrent.lignes=[];dvCurrent.lignes.unshift({desc,qte:1,pu:f.prixH*f.heures});dvRenderEditor();showToast('✅ Forfait ajouté');}
 function dvAddLigne(){if(!dvCurrent.lignes)dvCurrent.lignes=[];dvCurrent.lignes.push({desc:'',qte:1,pu:0});dvRenderEditor();setTimeout(()=>{const rows=document.querySelectorAll('#dv-lignes-body tr');rows[rows.length-1]?.querySelector('textarea')?.focus();},50);}
 
+function dvGroupeSet(k,v){
+  const d=dvCurrent;if(!d)return;
+  if(!d.groupe)d.groupe={actif:false,prix:0};
+  d.groupe[k]=v;
+  d.lignes=d.lignes||[];
+  let i=d.lignes.findIndex(l=>l.groupe);
+  if(d.groupe.actif){
+    if(i<0){d.lignes.push({desc:'Groupe électrogène 10 kVA — fourniture, transport, installation et carburant',qte:1,pu:d.groupe.prix||0,groupe:true});}
+    else d.lignes[i].pu=d.groupe.prix||0;
+  }else if(i>=0){d.lignes.splice(i,1);}
+  dvRenderEditor();
+}
 function dvCalcTotaux(){const lignes=dvCurrent.lignes||[];const sousTotal=lignes.reduce((a,l)=>a+(l.qte||1)*(l.pu||0),0);const remiseMontant=dvCurrent.remiseFixe>0?dvCurrent.remiseFixe:sousTotal*(dvCurrent.remisePct||0)/100;const total=Math.max(0,sousTotal-remiseMontant);const acompte=dvCurrent.acompte||0;const reste=Math.max(0,total-acompte);return{sousTotal,remiseMontant,total,acompte,reste};}
 function dvCalcTotauxFor(d){const lignes=d.lignes||[];const sousTotal=lignes.reduce((a,l)=>a+(l.qte||1)*(l.pu||0),0);const remiseMontant=d.remiseFixe>0?d.remiseFixe:sousTotal*(d.remisePct||0)/100;return{sousTotal,remiseMontant,total:Math.max(0,sousTotal-remiseMontant)};}
 
@@ -4957,6 +4983,7 @@ function dvToggleAnnexe(){
 // ═══ ANNEXE : FICHE TECHNIQUE + CLAUSES (paramétrable, champs repris du devis) ═══
 const DV_AX_SECS=[
   ['fiche','Fiche technique'],
+  ['electrique','Clause électrique'],
   ['groupe','Groupe électrogène'],
   ['paiement','Paiement'],
   ['annulation','Annulation'],
@@ -4971,7 +4998,7 @@ function dvAx(){
   const c=d.client||{};
   const pick=(k,fb)=>(a[k]!==undefined&&a[k]!==null&&a[k]!=='')?a[k]:fb;
   return{
-    groupe:a.groupe||'A',
+    groupe:(d.groupe&&d.groupe.actif)?'A':((a.groupe&&a.groupe!=='A')?a.groupe:'none'),
     jauge:pick('jauge',''),
     configSel:a.config||'auto',
     orga:pick('orga',c.nom||''),
@@ -4981,7 +5008,7 @@ function dvAx(){
     respNom:pick('respNom',''),
     respTel:pick('respTel',''),
     acomptePct:a.acomptePct||'auto',
-    sections:Object.assign({fiche:true,groupe:true,paiement:true,annulation:true,checklist:true,signature:true},a.sections||{})
+    sections:Object.assign({fiche:true,electrique:true,groupe:true,paiement:true,annulation:true,checklist:true,signature:true},a.sections||{})
   };
 }
 
@@ -5085,7 +5112,7 @@ function dvRenderAnnexeCfg(){
     <div class="dv-field-row three">
       ${f('Jauge estimée (pers.)','jauge',ax.jauge,'number','ex. 250')}
       <div class="dv-field"><label>Configuration</label><select onchange="dvAxSet('config',this.value)">${opt('auto','Auto (selon la jauge)',ax.configSel)}${opt('S','Config S (≤ 200 pers.)',ax.configSel)}${opt('M','Config M (200–500 pers.)',ax.configSel)}${opt('L','Config L (500+ pers.)',ax.configSel)}</select></div>
-      <div class="dv-field"><label>Groupe électrogène</label><select onchange="dvAxSet('groupe',this.value)">${opt('A','A — fourni par DABRIKSON',ax.groupe)}${opt('B','B — fourni par l\'organisateur',ax.groupe)}${opt('none','Secteur de la salle (sans groupe)',ax.groupe)}</select></div>
+      <div class="dv-field"><label>Groupe électrogène</label><select ${(dvCurrent.groupe&&dvCurrent.groupe.actif)?'disabled title="Groupe proposé dans le devis"':''} onchange="dvAxSet('groupe',this.value)">${opt('A','A — fourni par DABRIKSON',ax.groupe)}${opt('B','B — fourni par l\'organisateur',ax.groupe)}${opt('none','Secteur de la salle (sans groupe)',ax.groupe)}</select></div>
     </div>
     <div id="ax-resp" class="dv-field-row" style="display:${ax.groupe==='B'?'grid':'none'}">${f('Responsable du groupe (organisateur)','respNom',ax.respNom,'text','Nom')}${f('Téléphone du responsable','respTel',ax.respTel,'text','06 90 …')}</div>
     <div class="dv-field-row">
@@ -5146,8 +5173,8 @@ function dvRenderAnnexe(){
       h+=BOX(`<strong>Groupe électrogène :</strong> 10 kVA minimum en continu quelle que soit la configuration.${config==='L'?' Pour la config L, la puissance du groupe est fixée au devis (au-delà de 10 kVA).':''}`,'#EAF3FB','#2E75B6');
     }
     if(gA){
-      h+=BOX('<strong>⚡ Alimentation :</strong> le matériel sonore est alimenté par le groupe électrogène de DABRIKSON. Aucun raccordement au réseau de l\'organisateur n\'est requis pour la sonorisation.','#FFF3CD','#BA7517');
-    }else{
+      if(sec.electrique)h+=BOX('<strong>⚡ Alimentation :</strong> le matériel sonore est alimenté par le groupe électrogène de DABRIKSON. Aucun raccordement au réseau de l\'organisateur n\'est requis pour la sonorisation.','#FFF3CD','#BA7517');
+    }else if(sec.electrique){
       h+=BOX('<strong>⚡ Clause électrique obligatoire :</strong> l\'organisateur fournit une alimentation conforme à la NF C 15-100 (installations temporaires comprises) : protection différentielle 30 mA, mise à la terre vérifiée, connectique P17, circuit sono dédié, coupure d\'urgence accessible et identifiée. À son arrivée, DABRIKSON teste la tension, la terre et le différentiel ; en cas de non-conformité, il se réserve le droit de refuser la mise sous tension et la prestation peut être suspendue sans remboursement. L\'organisateur est responsable des dommages causés par une alimentation non conforme.','#FFF3CD','#BA7517');
       h+=SUB('Câblage de l\'organisateur');
       h+=TBL(['Intensité','Longueur','Section minimale','Protection'],[
