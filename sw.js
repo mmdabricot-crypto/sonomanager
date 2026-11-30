@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sonomanager-v1';
+const CACHE_NAME = 'sonomanager-v2';
 const ASSETS = [
   '/',
   '/index.html',
