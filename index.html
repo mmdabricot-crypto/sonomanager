@@ -467,6 +467,7 @@ tbody tr:hover td{background:var(--bg)}
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn primary" id="btn-dl-pdf" onclick="dvExportPDFAndShare()">⬇ Télécharger PDF</button>
         <button class="btn" id="btn-annexe" onclick="dvToggleAnnexe()" title="Ajouter fiche technique + conditions générales au PDF">📎 Annexe</button>
+        <button class="btn" id="btn-annexe-cfg" onclick="dvOpenAnnexeCfg()" title="Régler fiche technique et clauses (champs repris du devis)">⚙ Clauses</button>
         <button class="btn" id="btn-pj" onclick="dvOpenPJ()" title="Ajouter des pièces jointes (assurance, contrat…)">🗂 Pièces jointes</button>
         <button class="btn" onclick="document.getElementById('share-overlay').style.display='none'" style="color:var(--text2)">✕ Fermer</button>
       </div>
@@ -483,6 +484,7 @@ tbody tr:hover td{background:var(--bg)}
     <!-- Aperçu visuel du document -->
     <div id="dv-preview-doc" style="padding:2rem;background:#f5f5f5"></div>
     <!-- Annexe fiche technique + conditions générales -->
+    <div id="dv-annexe-cfg" style="display:none;padding:14px 16px;background:#fff;border-top:3px solid var(--green);border-bottom:1px solid #ddd"></div>
     <div id="dv-annexe-doc" style="display:none;padding:2rem;background:#f0f0f0;border-top:3px dashed #ccc"></div>
     <!-- Pièces jointes -->
     <div id="dv-pj-doc" style="display:none;padding:2rem;background:#f5f0ff;border-top:3px dashed #c5b0ff"></div>
@@ -4819,6 +4821,7 @@ function dvOpenShare(){
   const pjBar=document.getElementById('dv-pj-bar');if(pjBar)pjBar.style.display='none';
   const pjDoc=document.getElementById('dv-pj-doc');if(pjDoc)pjDoc.style.display='none';
   const annDoc=document.getElementById('dv-annexe-doc');if(annDoc)annDoc.style.display='none';
+  const annCfg=document.getElementById('dv-annexe-cfg');if(annCfg)annCfg.style.display='none';
   dvRenderPreview();
   document.getElementById('share-overlay').style.display='flex';
   if(!navigator.share)document.getElementById('share-native-btn').style.display='none';
@@ -4946,136 +4949,325 @@ function dvToggleAnnexe(){
   }
 }
 
+// ═══ ANNEXE : FICHE TECHNIQUE + CLAUSES (paramétrable, champs repris du devis) ═══
+const DV_AX_SECS=[
+  ['fiche','Fiche technique'],
+  ['groupe','Groupe électrogène'],
+  ['paiement','Paiement'],
+  ['annulation','Annulation'],
+  ['checklist','Checklist'],
+  ['signature','Signatures']
+];
+
+// Valeurs de l'annexe : valeur saisie dans l'annexe, sinon valeur du devis
+function dvAx(){
+  const a=(dvCurrent&&dvCurrent.annexe)||{};
+  const d=dvCurrent||{client:{}};
+  const c=d.client||{};
+  const pick=(k,fb)=>(a[k]!==undefined&&a[k]!==null&&a[k]!=='')?a[k]:fb;
+  return{
+    groupe:a.groupe||'A',
+    jauge:pick('jauge',''),
+    configSel:a.config||'auto',
+    orga:pick('orga',c.nom||''),
+    evenement:pick('evenement',d.objet||''),
+    lieu:pick('lieu',c.lieu||''),
+    date:pick('date',d.datePresta||''),
+    respNom:pick('respNom',''),
+    respTel:pick('respTel',''),
+    acomptePct:a.acomptePct||'auto',
+    sections:Object.assign({fiche:true,groupe:true,paiement:true,annulation:true,checklist:true,signature:true},a.sections||{})
+  };
+}
+
+function dvAxConfig(ax,total){
+  if(ax.configSel&&ax.configSel!=='auto')return ax.configSel;
+  const j=parseInt(ax.jauge,10);
+  if(j>0)return j<=200?'S':j<=500?'M':'L';
+  return total<500?'S':total<1500?'M':'L';
+}
+
+// Acompte et échéances selon le montant du devis (sans TVA)
+function dvAxPaiement(total,ax){
+  const tier=total<300?0:total<=800?1:2;
+  const auto=tier===0?50:30;
+  const raw=ax.acomptePct==='auto'?auto:parseFloat(ax.acomptePct);
+  const pct=(raw>=0&&raw<=100)?raw:auto;
+  const acompte=Math.round(total*pct)/100;
+  const solde=Math.max(0,Math.round((total-acompte)*100)/100);
+  let echeances;
+  if(pct!==auto){echeances=[`Solde de ${dvFmt(solde)} € : au plus tard à J-7`];}
+  else if(tier===0){echeances=[`Solde de ${dvFmt(solde)} € : le jour J avant le montage`];}
+  else if(tier===1){echeances=[`Solde de ${dvFmt(solde)} € : au plus tard à J-7`];}
+  else{
+    const s1=Math.round(total*40)/100;
+    const s2=Math.max(0,Math.round((solde-s1)*100)/100);
+    echeances=[`40 % (${dvFmt(s1)} €) : à J-30`,`30 % (${dvFmt(s2)} €) : à J-7`];
+  }
+  return{tier,pct,acompte,solde,echeances};
+}
+
+function dvAxStatusHTML(){
+  if(!dvCurrent)return'';
+  const ax=dvAx(),{total}=dvCalcTotaux(),cfg=dvAxConfig(ax,total),p=dvAxPaiement(total,ax);
+  const g=ax.groupe==='A'?'groupe fourni par DABRIKSON':ax.groupe==='B'?'groupe fourni par l\'organisateur':'alimentation sur le secteur de la salle';
+  return`Config <strong>${cfg}</strong> · ${g} · acompte <strong>${p.pct} %</strong>${total>0?` (${dvFmt(p.acompte)} €)`:''} sur ${dvFmt(total)} €`;
+}
+
+function dvSaveQuiet(){
+  if(!dvCurrent)return;
+  if(!S.devis)S.devis=[];
+  const i=S.devis.findIndex(x=>x.id===dvCurrent.id);
+  if(i>=0)S.devis[i]={...dvCurrent};else S.devis.push({...dvCurrent});
+  save();
+  dvSavedSnapshot=JSON.stringify(dvCurrent);
+}
+
+function dvAxSet(k,v){
+  if(!dvCurrent)return;
+  if(!dvCurrent.annexe)dvCurrent.annexe={};
+  dvCurrent.annexe[k]=v;
+  dvSaveQuiet();
+  dvAxRefresh();
+}
+function dvAxToggle(k,on){
+  if(!dvCurrent)return;
+  if(!dvCurrent.annexe)dvCurrent.annexe={};
+  dvCurrent.annexe.sections=Object.assign({},dvAx().sections,{[k]:!!on});
+  dvSaveQuiet();
+  dvAxRefresh();
+}
+function dvAxReset(){
+  if(!dvCurrent||!dvCurrent.annexe)return;
+  ['orga','evenement','lieu','date'].forEach(k=>{delete dvCurrent.annexe[k];});
+  dvSaveQuiet();
+  dvRenderAnnexeCfg();
+  dvAxRefresh();
+  showToast('✅ Valeurs reprises du devis');
+}
+function dvAxRefresh(){
+  if(_dvAnnexeOn)dvRenderAnnexe();
+  const r=document.getElementById('ax-resp');
+  if(r)r.style.display=dvAx().groupe==='B'?'grid':'none';
+  const s=document.getElementById('ax-status');
+  if(s)s.innerHTML=dvAxStatusHTML();
+}
+
+function dvOpenAnnexeCfg(){
+  const p=document.getElementById('dv-annexe-cfg');if(!p)return;
+  if(p.style.display==='block'){p.style.display='none';return;}
+  if(!_dvAnnexeOn)dvToggleAnnexe();
+  dvRenderAnnexeCfg();
+  p.style.display='block';
+  p.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+function dvRenderAnnexeCfg(){
+  const el=document.getElementById('dv-annexe-cfg');if(!el||!dvCurrent)return;
+  const ax=dvAx(),a=dvCurrent.annexe||{};
+  const f=(label,key,val,type,ph)=>`<div class="dv-field"><label>${label}</label><input type="${type||'text'}" value="${esc(val)}" placeholder="${esc(ph||'')}" onchange="dvAxSet('${key}',this.value)"></div>`;
+  const opt=(v,l,cur)=>`<option value="${v}" ${String(cur)===v?'selected':''}>${l}</option>`;
+  el.innerHTML=`
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <div style="font-size:12px;font-weight:700;color:var(--green-dark)">⚙ Clauses et fiche technique — champs repris du devis</div>
+      <div style="display:flex;gap:6px">
+        <button class="btn sm" onclick="dvAxReset()">↺ Reprendre les valeurs du devis</button>
+        <button class="btn sm" onclick="document.getElementById('dv-annexe-cfg').style.display='none'">✕ Fermer</button>
+      </div>
+    </div>
+    <div class="dv-field-row">${f('Organisateur','orga',ax.orga,'text','Nom du client')}${f('Événement','evenement',ax.evenement,'text','Objet du devis')}</div>
+    <div class="dv-field-row">${f('Lieu','lieu',ax.lieu,'text','Lieu de la prestation')}${f('Date de la prestation','date',ax.date,'date')}</div>
+    <div class="dv-field-row three">
+      ${f('Jauge estimée (pers.)','jauge',ax.jauge,'number','ex. 250')}
+      <div class="dv-field"><label>Configuration</label><select onchange="dvAxSet('config',this.value)">${opt('auto','Auto (selon la jauge)',ax.configSel)}${opt('S','Config S (≤ 200 pers.)',ax.configSel)}${opt('M','Config M (200–500 pers.)',ax.configSel)}${opt('L','Config L (500+ pers.)',ax.configSel)}</select></div>
+      <div class="dv-field"><label>Groupe électrogène</label><select onchange="dvAxSet('groupe',this.value)">${opt('A','A — fourni par DABRIKSON',ax.groupe)}${opt('B','B — fourni par l\'organisateur',ax.groupe)}${opt('none','Secteur de la salle (sans groupe)',ax.groupe)}</select></div>
+    </div>
+    <div id="ax-resp" class="dv-field-row" style="display:${ax.groupe==='B'?'grid':'none'}">${f('Responsable du groupe (organisateur)','respNom',ax.respNom,'text','Nom')}${f('Téléphone du responsable','respTel',ax.respTel,'text','06 90 …')}</div>
+    <div class="dv-field-row">
+      <div class="dv-field"><label>Acompte % (vide = automatique)</label><input type="number" min="0" max="100" placeholder="auto" value="${a.acomptePct&&a.acomptePct!=='auto'?esc(a.acomptePct):''}" onchange="dvAxSet('acomptePct',this.value===''?'auto':this.value)"></div>
+      <div class="dv-field"><label>Sections à inclure</label><div style="display:flex;flex-wrap:wrap;gap:4px 12px;padding-top:6px">${DV_AX_SECS.map(([k,l])=>`<label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:400;text-transform:none;letter-spacing:0;cursor:pointer"><input type="checkbox" ${ax.sections[k]?'checked':''} onchange="dvAxToggle('${k}',this.checked)" style="accent-color:var(--green)">${l}</label>`).join('')}</div></div>
+    </div>
+    <div id="ax-status" style="font-size:12px;color:var(--text2);margin-top:6px">${dvAxStatusHTML()}</div>`;
+}
+
 function dvRenderAnnexe(){
   const d=dvCurrent;if(!d)return;
   const el=document.getElementById('dv-annexe-doc');if(!el)return;
   const isF=d.type==='facture';
   const hCol=isF?'#185FA5':'#BA7517';
   const fmtD=dt=>{if(!dt)return'—';const[y,m,j]=dt.split('-');return`${j}/${m}/${y}`;};
+  const ax=dvAx(),sec=ax.sections;
+  const {total}=dvCalcTotaux();
+  const config=dvAxConfig(ax,total);
+  const pay=dvAxPaiement(total,ax);
+  const gA=ax.groupe==='A',gB=ax.groupe==='B',gNone=ax.groupe==='none';
+  let n=0;
 
-  // Récupérer la config S/M/L depuis les lignes du devis pour deviner la config
-  const montantTotal=dvCalcTotaux().total;
-  const config=montantTotal<500?'S':montantTotal<1500?'M':'L';
-  const configLabels={S:'Petite (Config S — jusqu\'à 100 pers.)',M:'Moyenne (Config M — jusqu\'à 300 pers.)',L:'Grande (Config L — 300+ pers.)'};
+  const wrap=h=>`<div style="margin-bottom:1.5rem;page-break-inside:avoid;break-inside:avoid">${h}</div>`;
+  const H=t=>`<div style="font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:${hCol};border-bottom:2px solid ${hCol};padding-bottom:6px;margin-bottom:12px">${++n}. ${t}</div>`;
+  const TH=c=>`<tr style="background:${hCol}22">${c.map(x=>`<th style="padding:7px 10px;text-align:left;font-weight:700;color:${hCol}">${x}</th>`).join('')}</tr>`;
+  const TD=(cells,i,act)=>`<tr style="background:${act?hCol+'18':(i%2===0?'#fff':'#f8f8f8')}">${cells.map((x,k)=>`<td style="padding:7px 10px;border-bottom:1px solid #eee;${act&&k===0?'font-weight:700;color:'+hCol+';':''}">${x}</td>`).join('')}</tr>`;
+  const TBL=(head,rows,act)=>`<table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:10px"><thead>${TH(head)}</thead><tbody>${rows.map((r,i)=>TD(r,i,act===i)).join('')}</tbody></table>`;
+  const UL=items=>`<ul style="margin:4px 0 8px 18px;padding:0;font-size:11px;line-height:1.7;color:#444">${items.map(x=>`<li>${x}</li>`).join('')}</ul>`;
+  const SUB=t=>`<div style="font-size:11px;font-weight:700;color:#333;margin:8px 0 2px">${t}</div>`;
+  const BOX=(t,bg,bar)=>`<div style="background:${bg};border-left:4px solid ${bar};padding:10px 14px;border-radius:0 6px 6px 0;font-size:11px;margin-bottom:10px;line-height:1.6">${t}</div>`;
+  const P=t=>`<div style="font-size:11px;color:#444;line-height:1.7;margin-bottom:6px">${t}</div>`;
 
-  el.innerHTML=`
-  <div style="background:#fff;padding:2rem;font-family:'DM Sans',sans-serif;font-size:12px;color:#111;max-width:680px;margin:0 auto;box-shadow:0 4px 24px rgba(0,0,0,0.12);border-radius:8px">
+  const groupeLabel=gA?'Fourni par DABRIKSON':gB?'Fourni par l\'organisateur':'Réseau de la salle';
+  const infos=[
+    ['Référence',d.num],
+    ['Date de la prestation',fmtD(ax.date)],
+    ['Organisateur',ax.orga||'—'],
+    ['Lieu',ax.lieu||'—'],
+    ['Événement',ax.evenement||'—'],
+    ['Jauge estimée',ax.jauge?ax.jauge+' pers.':'—'],
+    ['Configuration','Config '+config],
+    ['Groupe électrogène',groupeLabel]
+  ];
 
-    Titre annexe
-    <div style="background:${hCol};padding:12px 20px;margin:-2rem -2rem 1.5rem;border-radius:8px 8px 0 0;display:flex;align-items:center;gap:12px">
-      <img src="${DABRIKSON_LOGO}" style="width:48px;height:48px;object-fit:contain;background:#fff;border-radius:6px;padding:3px" alt="DABRIKSON">
-      <div>
-        <div style="font-size:15px;font-weight:800;color:#fff;letter-spacing:1px">ANNEXE TECHNIQUE & CONDITIONS GÉNÉRALES</div>
-        <div style="font-size:10px;color:rgba(255,255,255,0.8)">Document annexe au ${isF?'facture':'devis'} N° ${esc(d.num)} · ${fmtD(d.dateEdition)}</div>
-      </div>
-    </div>
+  const parts=[];
 
-    SECTION 1 : FICHE TECHNIQUE
-    <div style="margin-bottom:1.5rem">
-      <div style="font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:${hCol};border-bottom:2px solid ${hCol};padding-bottom:6px;margin-bottom:12px">1. FICHE TECHNIQUE — BESOINS ÉLECTRIQUES</div>
+  // 1. Fiche technique
+  if(sec.fiche){
+    const actIdx={S:0,M:1,L:2}[config];
+    const matos=config==='S'?'console numérique compacte, câblage scène':config==='M'?'console Wing Rack ou numérique, multipaires, retours scène':'console Wing Rack + SD8 AES50, multipaires, retours wedge et IEM';
+    let h=H('FICHE TECHNIQUE — ALIMENTATION ÉLECTRIQUE');
+    h+=TBL(['Configuration','Jauge','Puissance estimée','Alimentation requise'],[
+      ['Config S','≤ 200 pers.','≈ 3,6 kW','2 × 16 A monophasé dédiés (P17 16 A)'],
+      ['Config M','200 à 500 pers.','≈ 5,6 kW (≈ 6,2 kVA, ≈ 27 A) système complet','2 × 16 A dédiés séparés (façade / retours) ou 1 × 32 A monophasé (P17 32 A)'],
+      ['Config L','500 pers. et plus','≈ 20 à 35 kW','Triphasé 63 A et plus, devis électrique sur mesure (PowerLock ou P17 63 A)']
+    ],actIdx);
+    if(!gNone){
+      h+=BOX(`<strong>Groupe électrogène :</strong> 10 kVA minimum en continu quelle que soit la configuration.${config==='L'?' Pour la config L, la puissance du groupe est fixée au devis (au-delà de 10 kVA).':''}`,'#EAF3FB','#2E75B6');
+    }
+    if(gA){
+      h+=BOX('<strong>⚡ Alimentation :</strong> le matériel sonore est alimenté par le groupe électrogène de DABRIKSON. Aucun raccordement au réseau de l\'organisateur n\'est requis pour la sonorisation.','#FFF3CD','#BA7517');
+    }else{
+      h+=BOX('<strong>⚡ Clause électrique obligatoire :</strong> l\'organisateur fournit une alimentation conforme à la NF C 15-100 (installations temporaires comprises) : protection différentielle 30 mA, mise à la terre vérifiée, connectique P17, circuit sono dédié, coupure d\'urgence accessible et identifiée. À son arrivée, DABRIKSON teste la tension, la terre et le différentiel ; en cas de non-conformité, il se réserve le droit de refuser la mise sous tension et la prestation peut être suspendue sans remboursement. L\'organisateur est responsable des dommages causés par une alimentation non conforme.','#FFF3CD','#BA7517');
+      h+=SUB('Câblage de l\'organisateur');
+      h+=TBL(['Intensité','Longueur','Section minimale','Protection'],[
+        ['16 A','jusqu\'à 25 m','2,5 mm²','IP44 (IP65 si pluie)'],
+        ['16 A','25 à 50 m','4 mm²','IP44 (IP65 si pluie)'],
+        ['32 A','jusqu\'à 25 m','6 mm²','IP65 recommandé'],
+        ['32 A','25 à 50 m','10 mm²','IP65 recommandé']
+      ]);
+      h+=P('Câble de type HO7RN-F, chute de tension de 3 % maximum, rallonges entièrement déroulées avant la mise sous tension, câbles sous passe-câble dans les zones accessibles au public, fiches multiples interdites.');
+    }
+    h+=P(`<strong>Matériel fourni par DABRIKSON :</strong> sonorisation complète (enceintes actives, ${matos}), micros et accessoires selon la fiche de prestation.`);
+    parts.push(wrap(h));
+  }
 
-      <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:12px">
-        <thead>
-          <tr style="background:${hCol}22">
-            <th style="padding:7px 10px;text-align:left;font-weight:700;color:${hCol}">Configuration</th>
-            <th style="padding:7px 10px;text-align:left;font-weight:700;color:${hCol}">Type prestation</th>
-            <th style="padding:7px 10px;text-align:right;font-weight:700;color:${hCol}">Puissance requise</th>
-            <th style="padding:7px 10px;text-align:right;font-weight:700;color:${hCol}">Circuit minimum</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${[
-            ['Config S ★','Petit événement ≤100 pers.','2–3 kW','1× 16A monophasé'],
-            ['Config M','Événement moyen ≤300 pers.','4–6 kW','2× 16A ou 1× 32A'],
-            ['Config L','Grande prestation 300+ pers.','8–15 kW','32A triphasé ou groupe'],
-          ].map(([cfg,t,p,e],i)=>{
-            const isActive=cfg.replace(' ★','').startsWith('Config '+config);
-            return`<tr style="background:${i%2===0?'#fff':'#f8f8f8'}" ${isActive?'class="active-config"':''}>
-              <td style="padding:8px 10px;border-bottom:1px solid #eee;${isActive?'font-weight:700;color:'+hCol:''}">${cfg}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #eee;color:#555">${t}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #eee;text-align:right;font-family:monospace">${p}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #eee;text-align:right;font-family:monospace">${e}</td>
-            </tr>`;
-          }).join('')}
-        </tbody>
-      </table>
+  // 2. Groupe électrogène
+  if(sec.groupe&&!gNone){
+    let h=H('ALIMENTATION PAR GROUPE ÉLECTROGÈNE');
+    h+=P('Quelle que soit la jauge, le matériel sonore est alimenté par un groupe électrogène de <strong>10 kVA minimum en continu</strong> (environ 8 kW utiles). Le système complet représente environ 62 % de ce groupe (6,2 kVA estimés).');
+    if(gA){
+      h+=SUB('Groupe fourni par DABRIKSON');
+      h+=UL([
+        'DABRIKSON fournit, installe et exploite le groupe ; transport, mise en place et carburant pour la durée prévue sont inclus au devis.',
+        'Emplacement mis à disposition par l\'organisateur : sol stable, abrité de la pluie, ventilé, éloigné du public et de toute matière inflammable.',
+        'Toute prolongation au-delà de l\'horaire prévu est convenue avec l\'organisateur avant l\'événement.',
+        'DABRIKSON est responsable de l\'installation, du fonctionnement, du ravitaillement et de la mise à la terre ; en cas de panne, il met en œuvre les moyens raisonnables pour rétablir l\'alimentation.',
+        'L\'organisateur interdit au public l\'accès à la zone du groupe.'
+      ]);
+    }else{
+      const resp=(ax.respNom||ax.respTel)?` (${esc([ax.respNom,ax.respTel].filter(Boolean).join(' — '))})`:'';
+      h+=SUB('Groupe fourni par l\'organisateur');
+      h+=UL([
+        'Puissance continue d\'au moins 10 kVA (la puissance de pointe annoncée ne compte pas), avec sorties 32 A en prise P17 ou deux départs 16 A séparés.',
+        'Protection différentielle 30 mA, piquet de terre planté et raccordé, prises P17, extincteur adapté à proximité immédiate.',
+        'Plein suffisant pour toute la durée (montage, balance, prestation, démontage) avec une marge ; ravitaillement groupe arrêté et refroidi.',
+        `Une personne responsable du groupe est joignable sur place pendant toute la prestation${resp}.`,
+        'Groupe démarré 5 minutes avant la mise sous tension, 230 V ± 5 %, 50 Hz stable, circuit sono dédié.',
+        'L\'organisateur est responsable de la conformité et du fonctionnement du groupe : une panne ou une coupure n\'ouvre droit à aucun remboursement, et les dommages causés par une alimentation non conforme sont à sa charge.'
+      ]);
+    }
+    h+=SUB('Dispositions communes');
+    h+=UL([
+      'Démarrage du groupe à vide, stabilisation 5 minutes, puis mise sous tension en séquence : console, têtes, retours, caissons de basse en dernier.',
+      'Groupe utilisé à l\'extérieur ou dans un local très bien ventilé, jamais dans un espace fermé (risque de monoxyde de carbone) ; ravitaillement sans flamme ; accès du public interdit autour du groupe.',
+      'À l\'arrivée, DABRIKSON teste l\'alimentation (tension, terre, différentiel) et consigne toute anomalie, notifiée par écrit ; en cas de non-conformité, il peut refuser la mise sous tension, la prestation étant alors suspendue sans remboursement.'
+    ]);
+    parts.push(wrap(h));
+  }
 
-      <div style="background:#FFF3CD;border-left:4px solid #BA7517;padding:10px 14px;border-radius:0 6px 6px 0;font-size:11px;margin-bottom:10px">
-        <strong>⚡ Clause électrique obligatoire :</strong> L'organisateur s'engage à fournir une alimentation conforme à la NF C 15-100, 
-        avec protection différentielle 30 mA, mise à la terre fonctionnelle et accès à la coupure générale. 
-        À défaut, DABRIKSON se réserve le droit de refuser l'installation sans pénalité.
-      </div>
+  if(sec.groupe&&gNone){
+    let h=H('ALIMENTATION SUR LE RÉSEAU DE LA SALLE');
+    h+=P('Le matériel sonore est alimenté par l\'installation électrique de la salle, mise à disposition par l\'organisateur et le gestionnaire du lieu.');
+    h+=UL([
+      'Circuits sono <strong>dédiés</strong>, séparés de l\'éclairage, de la cuisine, de la climatisation et du bar : aucun autre appareil sur ces lignes.',
+      `Puissance à garantir pour la config ${config} : ${config==='S'?'2 × 16 A monophasé (≈ 3,6 kW)':config==='M'?'≈ 27 A au total (≈ 6,2 kVA), soit 2 × 16 A séparés ou 1 × 32 A monophasé':'triphasé 63 A et plus (voir devis électrique), équilibré entre les phases'}.`,
+      'Prises P17 ou prises domestiques conformes avec terre, différentiel 30 mA, disjoncteurs calibrés à la puissance demandée, tableau accessible.',
+      'Un <strong>référent technique de la salle</strong> (clés du tableau, coupure générale) est présent à l\'arrivée et joignable pendant l\'événement.',
+      'Distance prise–régie la plus courte possible ; au-delà de 25 m, section de câble majorée (voir tableau) ; rallonges déroulées, hors passages du public.',
+      'En cas de disjonction ou de coupure du réseau de la salle, l\'organisateur en est responsable : aucune interruption de prestation de ce fait n\'ouvre droit à remboursement.',
+      'DABRIKSON teste tension, terre et différentiel à l\'arrivée et peut refuser la mise sous tension si l\'installation n\'est pas conforme.'
+    ]);
+    parts.push(wrap(h));
+  }
 
-      <div style="font-size:11px;color:#555;line-height:1.8">
-        <strong>Matériel fourni par DABRIKSON :</strong> Sonorisation complète (enceintes actives, 
-        ${config==='S'?'console numérique compacte, câblage scène':config==='M'?'console Wing Rack ou numérique, multipaires, retours scène':'console Wing Rack + SD8 AES50, multipaires, retours wedge et IEM'}), 
-        micros et accessoires selon la fiche de prestation.
-      </div>
-    </div>
+  // 3. Conditions de paiement
+  if(sec.paiement){
+    let h=H('CONDITIONS DE PAIEMENT');
+    h+=TBL(['Montant du devis','Acompte à la commande','Solde'],[
+      ['Moins de 300 €','50 %','50 % le jour J avant le montage'],
+      ['300 € à 800 €','30 %','70 % au plus tard à J-7'],
+      ['Plus de 800 €','30 %','40 % à J-30 et 30 % à J-7']
+    ],pay.tier);
+    if(total>0){
+      h+=BOX(`<strong>Pour ce document (total ${dvFmt(total)} €) :</strong> acompte de <strong>${dvFmt(pay.acompte)} € (${pay.pct} %)</strong> à la commande.<br>${pay.echeances.join('<br>')}`,'#E8F5E9','#059669');
+    }
+    h+=P('Modes de paiement acceptés : virement bancaire (IBAN sur demande) · espèces (contre reçu signé). La date n\'est réservée qu\'à réception de l\'acompte. <strong>TVA non applicable — article 293 B du CGI (franchise en base).</strong>');
+    parts.push(wrap(h));
+  }
 
-    SECTION 2 : CONDITIONS PAIEMENT
-    <div style="margin-bottom:1.5rem">
-      <div style="font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:${hCol};border-bottom:2px solid ${hCol};padding-bottom:6px;margin-bottom:12px">2. CONDITIONS DE PAIEMENT</div>
-      <table style="width:100%;border-collapse:collapse;font-size:11px">
-        <thead>
-          <tr style="background:${hCol}22">
-            <th style="padding:7px 10px;text-align:left;color:${hCol}">Montant devis</th>
-            <th style="padding:7px 10px;text-align:right;color:${hCol}">Acompte à la commande</th>
-            <th style="padding:7px 10px;text-align:right;color:${hCol}">Solde</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${[
-            ['Moins de 300 €','30 % à la signature','70 % avant prestation'],
-            ['300 € à 800 €','40 % à la signature','60 % avant prestation'],
-            ['800 € à 2 000 €','50 % à la signature','50 % avant prestation'],
-            ['Plus de 2 000 €','50 % à la signature','50 % à la livraison de la prestation'],
-          ].map(([m,a,s],i)=>`<tr style="background:${i%2===0?'#fff':'#f8f8f8'}">
-            <td style="padding:7px 10px;border-bottom:1px solid #eee">${m}</td>
-            <td style="padding:7px 10px;border-bottom:1px solid #eee;text-align:right;color:#059669;font-weight:600">${a}</td>
-            <td style="padding:7px 10px;border-bottom:1px solid #eee;text-align:right">${s}</td>
-          </tr>`).join('')}
-        </tbody>
-      </table>
-      <div style="font-size:10px;color:#666;margin-top:8px">Modes de paiement acceptés : virement bancaire (IBAN sur demande) · espèces. 
-      <strong>TVA non applicable — article 293 B du CGI (franchise en base).</strong></div>
-    </div>
+  // 4. Annulation et report
+  if(sec.annulation){
+    let h=H('ANNULATION ET REPORT');
+    h+=TBL(['Annulation par l\'organisateur','Conséquence financière'],[
+      ['À tout moment','L\'acompte reste acquis à DABRIKSON et n\'est pas remboursé'],
+      ['Moins de 7 jours avant l\'événement','50 % du montant restant dû, en plus de l\'acompte'],
+      ['Moins de 48 h ou le jour J','100 % du montant dû, acompte déduit']
+    ]);
+    h+=BOX('<strong>Annulation par DABRIKSON :</strong> en cas de force majeure (cyclone, séisme, pandémie déclarée, décision préfectorale interrompant les transports, maladie grave), aucune pénalité n\'est due de part et d\'autre et l\'acompte est restitué sous 15 jours ouvrés.','#f8f8f8','#999');
+    h+=P('<strong>Report :</strong> possible d\'un commun accord écrit, sans frais, sous réserve de disponibilité de DABRIKSON, s\'il est demandé au moins 15 jours avant la date initiale.');
+    parts.push(wrap(h));
+  }
 
-    SECTION 3 : ANNULATION
-    <div style="margin-bottom:1.5rem">
-      <div style="font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:${hCol};border-bottom:2px solid ${hCol};padding-bottom:6px;margin-bottom:12px">3. POLITIQUE D'ANNULATION</div>
-      <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:10px">
-        <thead>
-          <tr style="background:${hCol}22">
-            <th style="padding:7px 10px;text-align:left;color:${hCol}">Délai avant prestation</th>
-            <th style="padding:7px 10px;text-align:right;color:${hCol}">Annulation par l'organisateur</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${[
-            ['Plus de 30 jours','Acompte intégralement remboursé'],
-            ['15 à 30 jours','50% de l\'acompte remboursé'],
-            ['8 à 14 jours','Acompte non remboursable'],
-            ['Moins de 7 jours','100% du montant total dû'],
-          ].map(([d,r],i)=>`<tr style="background:${i%2===0?'#fff':'#f8f8f8'}">
-            <td style="padding:7px 10px;border-bottom:1px solid #eee">${d}</td>
-            <td style="padding:7px 10px;border-bottom:1px solid #eee;text-align:right;color:${i>1?'#A32D2D':'#059669'};font-weight:${i>1?'600':'400'}">${r}</td>
-          </tr>`).join('')}
-        </tbody>
-      </table>
-      <div style="background:#f8f8f8;border-radius:6px;padding:10px 14px;font-size:11px;color:#555">
-        <strong>Annulation par DABRIKSON :</strong> En cas de force majeure (maladie, accident, catastrophe naturelle, 
-        décision administrative), l'acompte versé est intégralement remboursé sans pénalité. 
-        DABRIKSON s'engage à prévenir l'organisateur dans les meilleurs délais.
-      </div>
-    </div>
+  // 5. Checklist d'arrivée
+  if(sec.checklist){
+    const grp=gNone?['Tableau et coupure générale repérés, référent de la salle présent','Circuits sono dédiés confirmés (aucun autre appareil dessus)','Calibre des disjoncteurs suffisant (≥ 16 A par ligne)']:[
+      'Groupe de 10 kVA minimum en continu (plaque vérifiée)',
+      'Emplacement du groupe : sol stable, abrité, ventilé, loin du public',
+      'Niveau de carburant suffisant pour toute la durée',
+      'Piquet de terre planté et raccordé',
+      'Extincteur à proximité du groupe',
+      'Groupe démarré à vide, stabilisé 5 minutes, fréquence 50 Hz stable'
+    ];
+    const base=[
+      'Identifier le tableau électrique et la coupure générale',
+      'Tester la terre et le différentiel 30 mA (testeur de prise)',
+      'Mesurer la tension (230 V ± 5 %) et la noter',
+      'Vérifier la section et la longueur des rallonges',
+      'Confirmer que le circuit sono est dédié',
+      'Dérouler entièrement toutes les rallonges',
+      'Vérifier l\'espace scène, la régie et les accès public',
+      'Mise sous tension en séquence : console, têtes, retours, subs',
+      'Notifier toute non-conformité par écrit à l\'organisateur'
+    ];
+    let h=H('CHECKLIST D\'ARRIVÉE SUR SITE (USAGE DABRIKSON)');
+    h+=`<table style="width:100%;border-collapse:collapse;font-size:11px"><tbody>${grp.concat(base).map((t,i)=>`<tr style="background:${i%2===0?'#fff':'#f8f8f8'}"><td style="padding:6px 10px;border-bottom:1px solid #eee;width:28px;text-align:center">☐</td><td style="padding:6px 10px;border-bottom:1px solid #eee">${t}</td></tr>`).join('')}</tbody></table>`;
+    parts.push(wrap(h));
+  }
 
-    SECTION 4 : SIGNATURE
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2rem;margin-top:1.5rem;padding-top:1rem;border-top:2px solid ${hCol}">
+  // 6. Signatures
+  if(sec.signature){
+    let h=`<div style="font-size:11px;color:#555;margin-bottom:10px">Les présentes conditions font partie intégrante du ${isF?'document':'devis'}. L'acceptation est formalisée par le retour du document signé avec la mention « Bon pour accord » et le versement de l'acompte.</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2rem;padding-top:1rem;border-top:2px solid ${hCol}">
       <div>
         <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:${hCol};margin-bottom:8px">L'ORGANISATEUR</div>
-        <div style="font-size:12px;font-weight:600">${esc(d.client.nom||'—')}</div>
-        <div style="font-size:10px;color:#888;margin-bottom:20px">Lu et approuvé — Bon pour accord</div>
+        <div style="font-size:12px;font-weight:600">${esc(ax.orga||'—')}</div>
+        <div style="font-size:10px;color:#888;margin-bottom:20px">Date : ____ / ____ / ________ — Lu et approuvé, bon pour accord</div>
         <div style="border-bottom:1px solid #ccc;width:100%;height:40px"></div>
         <div style="font-size:9px;color:#aaa;margin-top:4px">Signature + cachet</div>
       </div>
@@ -5086,8 +5278,23 @@ function dvRenderAnnexe(){
         <div style="border-bottom:1px solid #ccc;width:100%;height:40px"></div>
         <div style="font-size:9px;color:#aaa;margin-top:4px">Signature</div>
       </div>
-    </div>
+    </div>`;
+    parts.push(wrap(h));
+  }
 
+  el.innerHTML=`
+  <div style="background:#fff;padding:2rem;font-family:'DM Sans',sans-serif;font-size:12px;color:#111;max-width:680px;margin:0 auto;box-shadow:0 4px 24px rgba(0,0,0,0.12);border-radius:8px">
+    <div style="background:${hCol};padding:12px 20px;margin:-2rem -2rem 1.5rem;border-radius:8px 8px 0 0;display:flex;align-items:center;gap:12px">
+      <img src="${DABRIKSON_LOGO}" style="width:48px;height:48px;object-fit:contain;background:#fff;border-radius:6px;padding:3px" alt="DABRIKSON">
+      <div>
+        <div style="font-size:15px;font-weight:800;color:#fff;letter-spacing:1px">ANNEXE TECHNIQUE & CONDITIONS GÉNÉRALES</div>
+        <div style="font-size:10px;color:rgba(255,255,255,0.8)">Document annexe au ${isF?'facture':'devis'} N° ${esc(d.num)} · ${fmtD(d.dateEdition)}</div>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px 18px;font-size:11px;background:#f8f8f8;border-radius:6px;padding:10px 14px;margin-bottom:1.25rem">
+      ${infos.map(([k,v])=>`<div><span style="color:#888">${k} :</span> <strong>${esc(String(v))}</strong></div>`).join('')}
+    </div>
+    ${parts.join('')}
   </div>`;
 }
 
@@ -5100,7 +5307,6 @@ function dvRenderPreview(){
 
   document.getElementById('dv-preview-doc').innerHTML=`
     <div style="background:#fff;padding:2rem;font-family:'DM Sans',sans-serif;font-size:13px;color:#111;max-width:680px;margin:0 auto;box-shadow:0 4px 24px rgba(0,0,0,0.12);border-radius:8px">
-      En-tête
       <div style="background:${hCol};padding:16px 20px;margin:-2rem -2rem 1.5rem;border-radius:8px 8px 0 0;display:flex;justify-content:space-between;align-items:center">
         <div style="display:flex;align-items:center;gap:14px">
           <div style="width:70px;height:70px;border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;padding:4px">
@@ -5119,7 +5325,6 @@ function dvRenderPreview(){
         </div>
       </div>
 
-      Parties
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-bottom:1.5rem">
         <div style="background:#f8f8f8;border-radius:8px;padding:12px 14px">
           <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:${hCol};margin-bottom:6px">${isF?'FACTURE À':'DEVIS À'}</div>
@@ -5136,7 +5341,6 @@ function dvRenderPreview(){
         </div>
       </div>
 
-      Tableau lignes
       <table style="width:100%;border-collapse:collapse;margin-bottom:1.5rem;font-size:12px">
         <thead>
           <tr style="background:${hCol}">
@@ -5156,7 +5360,6 @@ function dvRenderPreview(){
         </tbody>
       </table>
 
-      Totaux
       <div style="display:flex;flex-direction:column;align-items:flex-end;margin-bottom:1.5rem">
         ${remiseMontant>0?`
           <div style="display:flex;justify-content:space-between;min-width:260px;padding:5px 0;border-bottom:1px solid #eee;font-size:12px">
